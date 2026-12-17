@@ -548,3 +548,57 @@ class InvalidConnectivityCheck(Check[CheckEntityVTKCell]):
 
         status = CheckStatus.FAIL if evidence else CheckStatus.PASS
         return CheckResult(status, tuple(evidence))
+
+
+@dataclass(frozen=True)
+class NonManifoldVertexCheck(Check[CheckEntityVTKPoint]):
+    """Report vertices with disconnected groups of incident tetrahedra.
+
+    This checks connectivity through faces containing the vertex. It is
+    not a complete test of whether the vertex neighborhood is manifold.
+    """
+
+    definition = CheckDefinition(
+        id="non_manifold_vertex",
+        mesh_type=MeshType.VOLUME,
+        param_types=None,
+    )
+
+    @classmethod
+    def run(
+        cls,
+        vtk_dataset: vtkCommonDataModel.vtkDataSet,
+        params: tuple[Any, ...] | None,
+    ) -> CheckResult[CheckEntityVTKPoint]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException(
+                "Non-manifold vertex check requires a vtkUnstructuredGrid"
+            )
+
+        # Point ID -> cell ID -> neighboring cells around that point.
+        links_by_point: dict[int, dict[int, list[int]]] = {}
+        for face_ids, incident in _tetra_face_incidence(vtk_dataset).items():
+            first_cell, *other_cells = (cell_id for cell_id, _, _ in incident)
+            for point_id in face_ids:
+                links = links_by_point.setdefault(point_id, {})
+                links.setdefault(first_cell, []).extend(other_cells)
+                for cell_id in other_cells:
+                    links.setdefault(cell_id, []).append(first_cell)
+
+        evidence: list[CheckEntityVTKPoint] = []
+        for point_id, links in links_by_point.items():
+            remaining = set(links)
+            stack = [remaining.pop()]
+
+            while stack:
+                for neighbor in links[stack.pop()]:
+                    if neighbor in remaining:
+                        remaining.remove(neighbor)
+                        stack.append(neighbor)
+
+            if remaining:
+                evidence.append(CheckEntityVTKPoint(point_id=point_id))
+
+        status = CheckStatus.FAIL if evidence else CheckStatus.PASS
+        return CheckResult(status, tuple(evidence))

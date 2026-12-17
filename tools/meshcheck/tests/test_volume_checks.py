@@ -12,6 +12,7 @@ from meshcheck.volume_checks import (
     FoldedInteriorFaceCheck,
     NonManifoldFaceCheck,
     InvalidConnectivityCheck,
+    NonManifoldVertexCheck,
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -379,3 +380,47 @@ def test_invalid_connectivity(malformed_ids: tuple[int, ...] | None) -> None:
     expected_cell_ids = () if malformed_ids is None else (1,)
     assert result.check_status is expected_status
     assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids
+
+
+@pytest.mark.parametrize(
+    ("tet_indices", "expected_point_ids"),
+    [
+        ((0, 3), (0,)),
+        ((0, 1), ()),
+        ((0, 1, 2, 3), ()),
+    ],
+    ids=["point-only-contact", "shared-face", "connected-chain"],
+)
+def test_non_manifold_vertex(
+    tet_indices: tuple[int, ...], expected_point_ids: tuple[int, ...]
+) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 1.0)
+    points.InsertNextPoint(1.0, 1.0, 1.0)
+    points.InsertNextPoint(0.0, -1.0, 1.0)
+    points.InsertNextPoint(0.0, 2.0, 1.0)
+    points.InsertNextPoint(-1.0, 0.0, 1.0)
+    points.InsertNextPoint(-1.0, 1.0, 1.0)
+
+    # Consecutive tetrahedra share a face containing point 0.
+    tets = [
+        (0, 1, 2, 3),
+        (0, 2, 4, 3),
+        (0, 3, 4, 5),
+        (0, 4, 6, 5),
+    ]
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(len(tet_indices))
+    for i in tet_indices:
+        mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, tets[i])
+
+    result = NonManifoldVertexCheck.run(mesh, None)
+
+    expected_status = CheckStatus.FAIL if expected_point_ids else CheckStatus.PASS
+    assert result.check_status is expected_status
+    assert (
+        tuple(sorted(point.point_id for point in result.evidence)) == expected_point_ids
+    )
