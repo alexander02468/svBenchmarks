@@ -205,3 +205,52 @@ class ConnectivityCheck(Check[CheckEntityVTKCell]):
                 evidence.append(CheckEntityVTKCell(cell_index))
 
         return CheckResult(CheckStatus.FAIL, tuple(evidence))
+
+@dataclass(frozen=True)
+class DuplicateCellCheck(Check[CheckEntityVTKCell]):
+    """
+    Reports cells of the same VTK type that reference the same point IDs, regardless of order.
+    For cell types whose connectivity depends on node order, this can flag topologically distinct cells.
+
+    Different cell types with the exact same nodes are *not* considered duplicate
+    (e.g. a quad with a tet sharing the same nodes)
+    """
+
+    definition = CheckDefinition(
+        id="duplicate_cell",
+        mesh_type=MeshType.VOLUME,  # see caveat #3
+        param_types=None,
+    )
+
+    @classmethod
+    def run(
+        cls,
+        vtk_dataset: vtkCommonDataModel.vtkDataSet,
+        params: tuple[Any, ...] | None,
+    ) -> CheckResult[CheckEntityVTKCell]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException("Duplicate cell check requires a vtkUnstructuredGrid")
+
+        first_cell_by_key: dict[tuple[int, tuple[int, ...]], int] = {}
+        duplicate_ids: set[int] = set()
+        point_ids = vtkCommonCore.vtkIdList()
+
+        for cell_id in range(vtk_dataset.GetNumberOfCells()):
+            cell_type = vtk_dataset.GetCellType(cell_id)
+
+            vtk_dataset.GetCellPoints(cell_id, point_ids)
+            nodes = tuple(
+                sorted(point_ids.GetId(i) for i in range(point_ids.GetNumberOfIds()))
+            )
+            key = (cell_type, nodes)
+
+            first_cell_id = first_cell_by_key.setdefault(key, cell_id)
+            if first_cell_id != cell_id:
+                duplicate_ids.update((first_cell_id, cell_id))
+
+        evidence = tuple(
+            CheckEntityVTKCell(cell_id=cell_id) for cell_id in sorted(duplicate_ids)
+        )
+        status = CheckStatus.FAIL if evidence else CheckStatus.PASS
+        return CheckResult(status, evidence)

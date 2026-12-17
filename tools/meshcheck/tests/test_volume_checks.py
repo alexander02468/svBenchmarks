@@ -6,6 +6,7 @@ from meshcheck.volume_checks import (
     UnreferencedNodeCheck,
     NonFinitePointsCheck,
     ConnectivityCheck,
+    DuplicateCellCheck
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -123,3 +124,40 @@ def test_connectivity(
 
     assert result.check_status is expected_status
     assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids
+
+
+@pytest.mark.parametrize(
+    ("duplicate", "expected_status", "expected_cell_ids"),
+    [
+        (None, CheckStatus.PASS, ()),
+        ((0, 1, 2, 3), CheckStatus.FAIL, (0, 2)),
+        ((1, 2, 0, 3), CheckStatus.FAIL, (0, 2)),
+    ],
+    ids=["shared-face-only", "same-order", "different-order"],
+)
+def test_duplicate_tetrahedra(
+    duplicate: tuple[int, int, int, int] | None,
+    expected_status: CheckStatus,
+    expected_cell_ids: tuple[int, ...],
+) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+    points.InsertNextPoint(0.0, 0.0, 1.0)
+    points.InsertNextPoint(0.0, 0.0, -1.0)
+
+    cells = [(0, 1, 2, 3), (0, 2, 1, 4)]
+    if duplicate is not None:
+        cells.append(duplicate)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(len(cells))
+    for point_ids in cells:
+        mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, point_ids)
+
+    result = DuplicateCellCheck.run(mesh, None)
+
+    assert result.check_status is expected_status
+    assert tuple(sorted(cell.cell_id for cell in result.evidence)) == expected_cell_ids
