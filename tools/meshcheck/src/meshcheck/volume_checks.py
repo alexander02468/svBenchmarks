@@ -13,7 +13,7 @@ from .check import (
     MeshType,
     CheckException,
 )
-from .check import CheckEntityVTKPoint, CheckEntityVTKCell
+from .check import CheckEntityVTKPoint, CheckEntityVTKCell, CheckEntityVTKFace
 from vtkmodules import (
     vtkCommonDataModel,
     vtkCommonCore,
@@ -368,6 +368,90 @@ class InvertedElementCheck(Check[CheckEntityVTKCell]):
                 raise CheckException(f"Tetrahedron {cell_id} has a non-finite Jacobian")
             if jacobian < 0.0:
                 evidence.append(CheckEntityVTKCell(cell_id=cell_id))
+
+        status = CheckStatus.FAIL if evidence else CheckStatus.PASS
+        return CheckResult(status, tuple(evidence))
+
+
+@dataclass(frozen=True)
+class FoldedInteriorFaceCheck(Check[CheckEntityVTKFace]):
+    """Report shared faces whose opposing vertices lie on the same side."""
+
+    definition = CheckDefinition(
+        id="folded interior face check",
+        mesh_type=MeshType.VOLUME,
+        param_types=None,
+    )
+
+    @classmethod
+    def run(
+        cls,
+        vtk_dataset: vtkCommonDataModel.vtkDataSet,
+        params: tuple[Any, ...] | None,
+    ) -> CheckResult[CheckEntityVTKFace]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException("Folded face check requires a vtkUnstructuredGrid")
+
+        # first group tetrahedron faces by their three sorted point IDs, then compare the two
+        # opposing vertices for each face with exactly two incident tetrahedra. Use the same
+        # point order for both signed determinant calculations so the result doesn’t depend on
+        # either tetrahedron’s orientation.
+
+        # Runtime and extra memory grow linearly with the number of tetrahedra.
+        # On large meshes, the Python face map can use significant memory. If
+        # profiling shows a bottleneck, reuse VTK cell links to avoid a separate
+        # Python face map, or move face traversal and side tests into compiled C++.
+
+        # VTK's local face numbering is also used in the returned evidence.
+        local_faces = []
+        for face_id in range(4):
+            face = vtkCommonDataModel.vtkTetra.GetFaceArray(face_id)
+            opposite = next(i for i in range(4) if i not in face)
+            local_faces.append((face, opposite))
+
+        # Sorted face point IDs -> (cell ID, local face ID, opposing point ID).
+        faces: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
+        point_ids = vtkCommonCore.vtkIdList()
+        point_count = vtk_dataset.GetNumberOfPoints()
+
+        for cell_id in range(vtk_dataset.GetNumberOfCells()):
+            if vtk_dataset.GetCellType(cell_id) != vtkCommonDataModel.VTK_TETRA:
+                raise CheckException(f"Cell {cell_id} is not a tetrahedron")
+
+            vtk_dataset.GetCellPoints(cell_id, point_ids)
+            ids = [point_ids.GetId(i) for i in range(point_ids.GetNumberOfIds())]
+            if len(ids) != 4 or any(not 0 <= i < point_count for i in ids):
+                raise CheckException(f"Tetrahedron {cell_id} has invalid connectivity")
+
+            for face_id, ((i, j, k), opposite) in enumerate(local_faces):
+                a, b, c = sorted((ids[i], ids[j], ids[k]))
+                faces.setdefault((a, b, c), []).append(
+                    (cell_id, face_id, ids[opposite])
+                )
+
+        evidence: list[CheckEntityVTKFace] = []
+        for face_ids, incident in faces.items():
+            if len(incident) != 2:
+                continue  # Boundary and non-manifold faces are out of scope.
+
+            a, b, c = (vtk_dataset.GetPoint(i) for i in face_ids)
+            ab = tuple(y - x for x, y in zip(a, b, strict=True))
+            ac = tuple(y - x for x, y in zip(a, c, strict=True))
+
+            sides = []
+            for _, _, opposite_id in incident:
+                p = vtk_dataset.GetPoint(opposite_id)
+                ap = tuple(y - x for x, y in zip(a, p, strict=True))
+                sides.append(vtkCommonCore.vtkMath.Determinant3x3(ab, ac, ap))
+
+            first, second = sides
+            if not math.isfinite(first) or not math.isfinite(second):
+                raise CheckException(f"Non-finite side calculation for face {face_ids}")
+
+            if (first > 0.0 and second > 0.0) or (first < 0.0 and second < 0.0):
+                cell_id, face_id, _ = incident[0]
+                evidence.append(CheckEntityVTKFace(cell_id=cell_id, face_id=face_id))
 
         status = CheckStatus.FAIL if evidence else CheckStatus.PASS
         return CheckResult(status, tuple(evidence))

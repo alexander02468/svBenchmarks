@@ -9,6 +9,7 @@ from meshcheck.volume_checks import (
     DuplicateCellCheck,
     DegenerateElementCheck,
     InvertedElementCheck,
+    FoldedInteriorFaceCheck,
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -247,3 +248,46 @@ def test_inverted_element_reports_only_inverted_cell() -> None:
 
     assert result.check_status is CheckStatus.FAIL
     assert tuple(cell.cell_id for cell in result.evidence) == (1,)
+
+
+@pytest.mark.parametrize(
+    ("apex_height", "second_tet", "expected_status"),
+    [
+        (-1.0, (0, 2, 1, 4), CheckStatus.PASS),
+        (1.0, (0, 1, 2, 4), CheckStatus.FAIL),
+        (-1.0, (0, 1, 2, 4), CheckStatus.PASS),
+        (0.0, (0, 1, 2, 4), CheckStatus.PASS),
+    ],
+    ids=["opposite-sides", "same-side", "opposite-sides-inverted", "coplanar"],
+)
+def test_folded_interior_face(
+    apex_height: float,
+    second_tet: tuple[int, int, int, int],
+    expected_status: CheckStatus,
+) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+    points.InsertNextPoint(0.0, 0.0, 1.0)
+    points.InsertNextPoint(0.25, 0.25, apex_height)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(2)
+    mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, (0, 1, 2, 3))
+    mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, second_tet)
+
+    result = FoldedInteriorFaceCheck.run(mesh, None)
+
+    assert result.check_status is expected_status
+    if expected_status is CheckStatus.PASS:
+        assert result.evidence == ()
+    else:
+        (evidence,) = result.evidence
+        face = mesh.GetCell(evidence.cell_id).GetFace(evidence.face_id)
+        assert {face.GetPointId(i) for i in range(face.GetNumberOfPoints())} == {
+            0,
+            1,
+            2,
+        }
