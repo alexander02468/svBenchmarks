@@ -10,6 +10,7 @@ from meshcheck.volume_checks import (
     DegenerateElementCheck,
     InvertedElementCheck,
     FoldedInteriorFaceCheck,
+    NonManifoldFaceCheck,
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -291,3 +292,46 @@ def test_folded_interior_face(
             1,
             2,
         }
+
+
+@pytest.mark.parametrize(
+    ("incident_count", "expected_status"),
+    [
+        (1, CheckStatus.PASS),
+        (2, CheckStatus.PASS),
+        (3, CheckStatus.FAIL),
+    ],
+    ids=["boundary", "interior", "non-manifold"],
+)
+def test_non_manifold_face(incident_count: int, expected_status: CheckStatus) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+
+    apexes = [(0.0, 0.0, 1.0), (0.0, 0.0, -1.0), (0.25, 0.25, 1.0)]
+    for apex in apexes[:incident_count]:
+        points.InsertNextPoint(*apex)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(incident_count)
+
+    tets = [(0, 1, 2, 3), (0, 2, 1, 4), (0, 1, 2, 5)]
+    for point_ids in tets[:incident_count]:
+        mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, point_ids)
+
+    result = NonManifoldFaceCheck.run(mesh, None)
+
+    assert result.check_status is expected_status
+    if expected_status is CheckStatus.PASS:
+        assert result.evidence == ()
+    else:
+        assert tuple(sorted(item.cell_id for item in result.evidence)) == (0, 1, 2)
+        for item in result.evidence:
+            face = mesh.GetCell(item.cell_id).GetFace(item.face_id)
+            assert {face.GetPointId(i) for i in range(face.GetNumberOfPoints())} == {
+                0,
+                1,
+                2,
+            }

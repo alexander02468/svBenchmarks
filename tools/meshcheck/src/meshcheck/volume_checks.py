@@ -373,6 +373,43 @@ class InvertedElementCheck(Check[CheckEntityVTKCell]):
         return CheckResult(status, tuple(evidence))
 
 
+def _tetra_face_incidence(
+    mesh: vtkCommonDataModel.vtkUnstructuredGrid,
+) -> dict[tuple[int, int, int], list[tuple[int, int, int]]]:
+    """
+    Helper function. Used in FoldedInteriorFaceCheck, and NonManifoldFaceCheck
+
+    Map face point IDs to (cell ID, local face ID, opposing point ID)."""
+    local_faces = []
+    for face_id in range(4):
+        face = vtkCommonDataModel.vtkTetra.GetFaceArray(face_id)
+        opposite = next(i for i in range(4) if i not in face)
+        local_faces.append((face, opposite))
+
+    # Sorted face point IDs -> (cell ID, local face ID, opposing point ID).
+    faces: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
+    point_ids = vtkCommonCore.vtkIdList()
+    point_count = mesh.GetNumberOfPoints()
+
+    for cell_id in range(mesh.GetNumberOfCells()):
+        if mesh.GetCellType(cell_id) != vtkCommonDataModel.VTK_TETRA:
+            raise CheckException(f"Cell {cell_id} is not a tetrahedron")
+
+        mesh.GetCellPoints(cell_id, point_ids)
+        ids = [point_ids.GetId(i) for i in range(point_ids.GetNumberOfIds())]
+        if (
+            len(ids) != 4
+            or len(set(ids)) != 4
+            or any(not 0 <= i < point_count for i in ids)
+        ):
+            raise CheckException(f"Tetrahedron {cell_id} has invalid connectivity")
+
+        for face_id, ((i, j, k), opposite) in enumerate(local_faces):
+            a, b, c = sorted((ids[i], ids[j], ids[k]))
+            faces.setdefault((a, b, c), []).append((cell_id, face_id, ids[opposite]))
+    return faces
+
+
 @dataclass(frozen=True)
 class FoldedInteriorFaceCheck(Check[CheckEntityVTKFace]):
     """Report shared faces whose opposing vertices lie on the same side."""
@@ -404,31 +441,11 @@ class FoldedInteriorFaceCheck(Check[CheckEntityVTKFace]):
         # Python face map, or move face traversal and side tests into compiled C++.
 
         # VTK's local face numbering is also used in the returned evidence.
-        local_faces = []
-        for face_id in range(4):
-            face = vtkCommonDataModel.vtkTetra.GetFaceArray(face_id)
-            opposite = next(i for i in range(4) if i not in face)
-            local_faces.append((face, opposite))
 
         # Sorted face point IDs -> (cell ID, local face ID, opposing point ID).
-        faces: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
-        point_ids = vtkCommonCore.vtkIdList()
-        point_count = vtk_dataset.GetNumberOfPoints()
-
-        for cell_id in range(vtk_dataset.GetNumberOfCells()):
-            if vtk_dataset.GetCellType(cell_id) != vtkCommonDataModel.VTK_TETRA:
-                raise CheckException(f"Cell {cell_id} is not a tetrahedron")
-
-            vtk_dataset.GetCellPoints(cell_id, point_ids)
-            ids = [point_ids.GetId(i) for i in range(point_ids.GetNumberOfIds())]
-            if len(ids) != 4 or any(not 0 <= i < point_count for i in ids):
-                raise CheckException(f"Tetrahedron {cell_id} has invalid connectivity")
-
-            for face_id, ((i, j, k), opposite) in enumerate(local_faces):
-                a, b, c = sorted((ids[i], ids[j], ids[k]))
-                faces.setdefault((a, b, c), []).append(
-                    (cell_id, face_id, ids[opposite])
-                )
+        faces: dict[tuple[int, int, int], list[tuple[int, int, int]]] = (
+            _tetra_face_incidence(vtk_dataset)
+        )
 
         evidence: list[CheckEntityVTKFace] = []
         for face_ids, incident in faces.items():
@@ -455,3 +472,36 @@ class FoldedInteriorFaceCheck(Check[CheckEntityVTKFace]):
 
         status = CheckStatus.FAIL if evidence else CheckStatus.PASS
         return CheckResult(status, tuple(evidence))
+
+
+@dataclass(frozen=True)
+class NonManifoldFaceCheck(Check[CheckEntityVTKFace]):
+    """Report every cell-face reference for faces shared by more than two tetrahedra."""
+
+    definition = CheckDefinition(
+        id="non_manifold_face",
+        mesh_type=MeshType.VOLUME,
+        param_types=None,
+    )
+
+    @classmethod
+    def run(
+        cls,
+        vtk_dataset: vtkCommonDataModel.vtkDataSet,
+        params: tuple[Any, ...] | None,
+    ) -> CheckResult[CheckEntityVTKFace]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException(
+                "Non-manifold face check requires a vtkUnstructuredGrid"
+            )
+
+        faces = _tetra_face_incidence(vtk_dataset)
+        evidence = tuple(
+            CheckEntityVTKFace(cell_id=cell_id, face_id=face_id)
+            for incident in faces.values()
+            if len(incident) > 2
+            for cell_id, face_id, _ in incident
+        )
+        status = CheckStatus.FAIL if evidence else CheckStatus.PASS
+        return CheckResult(status, evidence)
