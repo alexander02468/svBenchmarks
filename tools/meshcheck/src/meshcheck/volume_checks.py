@@ -13,8 +13,8 @@ from .check import (
     MeshType,
     CheckException,
 )
-from .check import CheckEntityVTKPoint
-from vtkmodules import vtkCommonDataModel, vtkCommonCore
+from .check import CheckEntityVTKPoint, CheckEntityVTKCell
+from vtkmodules import vtkCommonDataModel, vtkCommonCore, vtkFiltersCore
 from vtkmodules.util import numpy_support
 from typing import Any
 from dataclasses import dataclass
@@ -119,8 +119,6 @@ class UnreferencedNodeCheck(Check[CheckEntityVTKPoint]):
 class NonFinitePointsCheck(Check[CheckEntityVTKPoint]):
     """
     Check for nonfinite values in points.
-
-    TODO Check, this was from Qwen
     """
 
     definition = CheckDefinition(
@@ -153,3 +151,57 @@ class NonFinitePointsCheck(Check[CheckEntityVTKPoint]):
         # Only loops over the *violating* points, not all N
         evidence = tuple(CheckEntityVTKPoint(point_id=int(pid)) for pid in bad_ids)
         return CheckResult(check_status=CheckStatus.FAIL, evidence=evidence)
+
+
+@dataclass(frozen=True)
+class ConnectivityCheck(Check[CheckEntityVTKCell]):
+    """
+    Checks for unconnected regions. Cellids for regions that are unconnected and not part of the
+    largest region (by cell count), are returned.
+
+    Uses vtkConnectivityFilter
+    """
+
+    definition = CheckDefinition(
+        id="connectivity_check",
+        mesh_type=MeshType.VOLUME,  # see caveat #3
+        param_types=None,
+    )
+
+    @classmethod
+    def run(
+        cls, vtk_dataset: vtkCommonDataModel.vtkDataSet, params: tuple[Any, ...] | None
+    ) -> CheckResult[CheckEntityVTKCell]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException("Connectivity check requires a vtkUnstructuredGrid")
+
+        cell_count = vtk_dataset.GetNumberOfCells()
+        if cell_count == 0:
+            raise CheckException("Connectivity check requires at least one cell")
+
+        connectivity = vtkFiltersCore.vtkConnectivityFilter()
+        connectivity.SetInputData(vtk_dataset)
+        connectivity.SetExtractionModeToAllRegions()
+        connectivity.SetRegionIdAssignmentMode(
+            vtkFiltersCore.vtkConnectivityFilter.CELL_COUNT_DESCENDING
+        )
+        connectivity.ColorRegionsOn()
+        connectivity.Update()
+
+        region_count = connectivity.GetNumberOfExtractedRegions()
+        if region_count == 0:
+            raise CheckException("Connectivity filter found no regions")
+        if region_count == 1:
+            return CheckResult(CheckStatus.PASS, ())
+
+        output = connectivity.GetOutput()
+        cell_data = output.GetCellData()
+        regions = cell_data.GetArray("RegionId")
+
+        evidence: list[CheckEntityVTKCell] = []
+        for cell_index in range(output.GetNumberOfCells()):
+            if regions.GetTuple1(cell_index) != 0:
+                evidence.append(CheckEntityVTKCell(cell_index))
+
+        return CheckResult(CheckStatus.FAIL, tuple(evidence))

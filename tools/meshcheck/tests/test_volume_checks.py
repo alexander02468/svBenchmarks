@@ -5,6 +5,7 @@ from meshcheck.volume_checks import (
     DuplicateNodesCheck,
     UnreferencedNodeCheck,
     NonFinitePointsCheck,
+    ConnectivityCheck,
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -80,3 +81,45 @@ def test_infinite_point(z: float) -> None:
 
     assert result.check_status is CheckStatus.FAIL
     assert tuple(point.point_id for point in result.evidence) == (3,)
+
+
+@pytest.mark.parametrize(
+    ("isolated_at", "expected_status", "expected_cell_ids"),
+    [
+        (None, CheckStatus.PASS, ()),
+        (2, CheckStatus.FAIL, (2,)),
+        (0, CheckStatus.FAIL, (0,)),
+    ],
+    ids=["connected", "largest-first", "isolated-first"],
+)
+def test_connectivity(
+    isolated_at: int | None,
+    expected_status: CheckStatus,
+    expected_cell_ids: tuple[int, ...],
+) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+    points.InsertNextPoint(0.0, 0.0, 1.0)
+    points.InsertNextPoint(0.0, 0.0, -1.0)
+
+    # These two tetrahedra share the face with point IDs 0, 1, and 2.
+    cells = [(0, 1, 2, 3), (0, 2, 1, 4)]
+    if isolated_at is not None:
+        points.InsertNextPoint(3.0, 0.0, 0.0)
+        points.InsertNextPoint(4.0, 0.0, 0.0)
+        points.InsertNextPoint(3.0, 1.0, 0.0)
+        points.InsertNextPoint(3.0, 0.0, 1.0)
+        cells.insert(isolated_at, (5, 6, 7, 8))
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(len(cells))
+    for point_ids in cells:
+        mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, point_ids)
+
+    result = ConnectivityCheck.run(mesh, None)
+
+    assert result.check_status is expected_status
+    assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids
