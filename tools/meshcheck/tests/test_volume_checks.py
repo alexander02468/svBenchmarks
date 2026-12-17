@@ -6,7 +6,8 @@ from meshcheck.volume_checks import (
     UnreferencedNodeCheck,
     NonFinitePointsCheck,
     ConnectivityCheck,
-    DuplicateCellCheck
+    DuplicateCellCheck,
+    DegenerateElementCheck,
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -161,3 +162,35 @@ def test_duplicate_tetrahedra(
 
     assert result.check_status is expected_status
     assert tuple(sorted(cell.cell_id for cell in result.evidence)) == expected_cell_ids
+
+
+@pytest.mark.parametrize(
+    ("height", "tolerance", "expected_status"),
+    [
+        (0.0, 0.0, CheckStatus.FAIL),  # Exactly zero volume.
+        (0.375, 0.0, CheckStatus.PASS),  # Nonzero volume with zero tolerance.
+        (0.375, 0.125, CheckStatus.FAIL),  # Below tolerance.
+        (0.75, 0.125, CheckStatus.FAIL),  # Exactly at tolerance.
+        (1.5, 0.125, CheckStatus.PASS),  # Above tolerance.
+        (-1.5, 0.125, CheckStatus.PASS),  # Inverted, but not degenerate.
+    ],
+)
+def test_degenerate_element(
+    height: float, tolerance: float, expected_status: CheckStatus
+) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+    points.InsertNextPoint(0.0, 0.0, height)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(1)
+    mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, (0, 1, 2, 3))
+
+    result = DegenerateElementCheck.run(mesh, (tolerance,))
+
+    assert result.check_status is expected_status
+    expected_cell_ids = (0,) if expected_status is CheckStatus.FAIL else ()
+    assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids

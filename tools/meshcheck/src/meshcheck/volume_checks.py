@@ -206,6 +206,7 @@ class ConnectivityCheck(Check[CheckEntityVTKCell]):
 
         return CheckResult(CheckStatus.FAIL, tuple(evidence))
 
+
 @dataclass(frozen=True)
 class DuplicateCellCheck(Check[CheckEntityVTKCell]):
     """
@@ -254,3 +255,66 @@ class DuplicateCellCheck(Check[CheckEntityVTKCell]):
         )
         status = CheckStatus.FAIL if evidence else CheckStatus.PASS
         return CheckResult(status, evidence)
+
+
+@dataclass(frozen=True)
+class DegenerateElementCheck(Check[CheckEntityVTKCell]):
+    """Report tetrahedra at or below an absolute volume tolerance.
+
+    Pass the tolerance explicitly in coordinate units cubed. For meshes
+    with element edge lengths around one coordinate unit, 1e-16 is a
+    reasonable starting point. Adjust it for your mesh scale, or pass
+    0.0 to flag only computed zero volumes.
+
+    Meshes without cells will return a PASS.
+
+    Non-tetrahedral cells are not supported and will raise an Exception.
+    """
+
+    definition = CheckDefinition(
+        id="degenerate_element",
+        mesh_type=MeshType.VOLUME,
+        param_types=(float,),
+    )
+
+    @classmethod
+    def run(
+        cls,
+        vtk_dataset: vtkCommonDataModel.vtkDataSet,
+        params: tuple[Any, ...] | None,
+    ) -> CheckResult[CheckEntityVTKCell]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException(
+                "Degenerate element check requires a vtkUnstructuredGrid"
+            )
+
+        assert params is not None  # Guaranteed by validate_params.
+        tolerance: float = params[0]
+        if not math.isfinite(tolerance) or tolerance < 0.0:
+            raise CheckException("Volume tolerance must be finite and non-negative")
+
+        evidence: list[CheckEntityVTKCell] = []
+        point_ids = vtkCommonCore.vtkIdList()
+        point_count = vtk_dataset.GetNumberOfPoints()
+
+        for cell_id in range(vtk_dataset.GetNumberOfCells()):
+            if vtk_dataset.GetCellType(cell_id) != vtkCommonDataModel.VTK_TETRA:
+                raise CheckException(
+                    f"{cell_id} is not a tetrahedral, only tetrahedrals are supported"
+                )
+
+            vtk_dataset.GetCellPoints(cell_id, point_ids)
+            ids = [point_ids.GetId(i) for i in range(point_ids.GetNumberOfIds())]
+            if len(ids) != 4 or any(i < 0 or i >= point_count for i in ids):
+                raise CheckException(f"Tetrahedron {cell_id} has invalid connectivity")
+
+            p0, p1, p2, p3 = (list(vtk_dataset.GetPoint(i)) for i in ids)
+            volume = abs(vtkCommonDataModel.vtkTetra.ComputeVolume(p0, p1, p2, p3))
+            if not math.isfinite(volume):
+                raise CheckException(f"Tetrahedron {cell_id} has non-finite volume")
+            if volume <= tolerance:
+                evidence.append(CheckEntityVTKCell(cell_id=cell_id))
+
+        status = CheckStatus.FAIL if evidence else CheckStatus.PASS
+        return CheckResult(status, tuple(evidence))
