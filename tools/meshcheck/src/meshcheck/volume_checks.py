@@ -505,3 +505,46 @@ class NonManifoldFaceCheck(Check[CheckEntityVTKFace]):
         )
         status = CheckStatus.FAIL if evidence else CheckStatus.PASS
         return CheckResult(status, evidence)
+
+
+@dataclass(frozen=True)
+class InvalidConnectivityCheck(Check[CheckEntityVTKCell]):
+    """Report linear tetrahedra without exactly four distinct, in-range point IDs."""
+
+    definition = CheckDefinition(
+        id="invalid_connectivity",
+        mesh_type=MeshType.VOLUME,
+        param_types=None,
+    )
+
+    @classmethod
+    def run(
+        cls,
+        vtk_dataset: vtkCommonDataModel.vtkDataSet,
+        params: tuple[Any, ...] | None,
+    ) -> CheckResult[CheckEntityVTKCell]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException(
+                "Invalid connectivity check requires a vtkUnstructuredGrid"
+            )
+
+        evidence: list[CheckEntityVTKCell] = []
+        point_ids = vtkCommonCore.vtkIdList()
+        point_count = vtk_dataset.GetNumberOfPoints()
+
+        for cell_id in range(vtk_dataset.GetNumberOfCells()):
+            if vtk_dataset.GetCellType(cell_id) != vtkCommonDataModel.VTK_TETRA:
+                continue  # Unsupported types are reported by ElementTypeCheck.
+
+            vtk_dataset.GetCellPoints(cell_id, point_ids)
+            if point_ids.GetNumberOfIds() != 4:
+                evidence.append(CheckEntityVTKCell(cell_id=cell_id))
+                continue
+
+            ids = [point_ids.GetId(i) for i in range(4)]
+            if len(set(ids)) != 4 or any(not 0 <= i < point_count for i in ids):
+                evidence.append(CheckEntityVTKCell(cell_id=cell_id))
+
+        status = CheckStatus.FAIL if evidence else CheckStatus.PASS
+        return CheckResult(status, tuple(evidence))

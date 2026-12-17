@@ -11,6 +11,7 @@ from meshcheck.volume_checks import (
     InvertedElementCheck,
     FoldedInteriorFaceCheck,
     NonManifoldFaceCheck,
+    InvalidConnectivityCheck,
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -335,3 +336,46 @@ def test_non_manifold_face(incident_count: int, expected_status: CheckStatus) ->
                 1,
                 2,
             }
+
+
+@pytest.mark.parametrize(
+    "malformed_ids",
+    [
+        None,
+        (0, 1, 2),
+        (0, 1, 2, 3, 3),
+        (0, 1, 2, 2),
+        (-1, 1, 2, 3),
+        (0, 1, 2, 4),
+    ],
+    ids=[
+        "valid",
+        "too-few-ids",
+        "too-many-ids",
+        "repeated-id",
+        "negative-id",
+        "out-of-range-id",
+    ],
+)
+def test_invalid_connectivity(malformed_ids: tuple[int, ...] | None) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+    points.InsertNextPoint(0.0, 0.0, 1.0)
+
+    cells = vtkCommonDataModel.vtkCellArray()
+    cells.InsertNextCell(4, (0, 1, 2, 3))
+    if malformed_ids is not None:
+        cells.InsertNextCell(len(malformed_ids), malformed_ids)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.SetCells(vtkCommonDataModel.VTK_TETRA, cells)
+
+    result = InvalidConnectivityCheck.run(mesh, None)
+
+    expected_status = CheckStatus.PASS if malformed_ids is None else CheckStatus.FAIL
+    expected_cell_ids = () if malformed_ids is None else (1,)
+    assert result.check_status is expected_status
+    assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids
