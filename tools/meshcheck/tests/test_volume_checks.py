@@ -8,6 +8,7 @@ from meshcheck.volume_checks import (
     ConnectivityCheck,
     DuplicateCellCheck,
     DegenerateElementCheck,
+    InvertedElementCheck,
 )
 
 from vtkmodules import vtkCommonDataModel, vtkCommonCore
@@ -194,3 +195,55 @@ def test_degenerate_element(
     assert result.check_status is expected_status
     expected_cell_ids = (0,) if expected_status is CheckStatus.FAIL else ()
     assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids
+
+
+@pytest.mark.parametrize(
+    ("height", "point_ids", "expected_status"),
+    [
+        (1.0, (0, 1, 2, 3), CheckStatus.PASS),
+        (1.0, (0, 2, 1, 3), CheckStatus.FAIL),
+        (0.0, (0, 1, 2, 3), CheckStatus.PASS),
+    ],
+    ids=["positive", "inverted", "zero-jacobian"],
+)
+def test_inverted_element(
+    height: float,
+    point_ids: tuple[int, int, int, int],
+    expected_status: CheckStatus,
+) -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+    points.InsertNextPoint(0.25, 0.25, height)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(1)
+    mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, point_ids)
+
+    result = InvertedElementCheck.run(mesh, None)
+
+    assert result.check_status is expected_status
+    expected_cell_ids = (0,) if expected_status is CheckStatus.FAIL else ()
+    assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids
+
+
+def test_inverted_element_reports_only_inverted_cell() -> None:
+    points = vtkCommonCore.vtkPoints()
+    points.InsertNextPoint(0.0, 0.0, 0.0)
+    points.InsertNextPoint(1.0, 0.0, 0.0)
+    points.InsertNextPoint(0.0, 1.0, 0.0)
+    points.InsertNextPoint(0.0, 0.0, 1.0)
+    points.InsertNextPoint(0.0, 0.0, -1.0)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(2)
+    mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, (0, 1, 2, 3))
+    mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, (0, 1, 2, 4))
+
+    result = InvertedElementCheck.run(mesh, None)
+
+    assert result.check_status is CheckStatus.FAIL
+    assert tuple(cell.cell_id for cell in result.evidence) == (1,)

@@ -14,7 +14,12 @@ from .check import (
     CheckException,
 )
 from .check import CheckEntityVTKPoint, CheckEntityVTKCell
-from vtkmodules import vtkCommonDataModel, vtkCommonCore, vtkFiltersCore
+from vtkmodules import (
+    vtkCommonDataModel,
+    vtkCommonCore,
+    vtkFiltersCore,
+    vtkFiltersVerdict,
+)
 from vtkmodules.util import numpy_support
 from typing import Any
 from dataclasses import dataclass
@@ -314,6 +319,54 @@ class DegenerateElementCheck(Check[CheckEntityVTKCell]):
             if not math.isfinite(volume):
                 raise CheckException(f"Tetrahedron {cell_id} has non-finite volume")
             if volume <= tolerance:
+                evidence.append(CheckEntityVTKCell(cell_id=cell_id))
+
+        status = CheckStatus.FAIL if evidence else CheckStatus.PASS
+        return CheckResult(status, tuple(evidence))
+
+
+@dataclass(frozen=True)
+class InvertedElementCheck(Check[CheckEntityVTKCell]):
+    """Report tetrahedra with negative signed Jacobian determinants."""
+
+    definition = CheckDefinition(
+        id="inverted_element",
+        mesh_type=MeshType.VOLUME,
+        param_types=None,
+    )
+
+    @classmethod
+    def run(
+        cls,
+        vtk_dataset: vtkCommonDataModel.vtkDataSet,
+        params: tuple[Any, ...] | None,
+    ) -> CheckResult[CheckEntityVTKCell]:
+        cls.validate_params(params)
+        if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
+            raise CheckException(
+                "Inverted element check requires a vtkUnstructuredGrid"
+            )
+
+        evidence: list[CheckEntityVTKCell] = []
+        point_ids = vtkCommonCore.vtkIdList()
+        point_count = vtk_dataset.GetNumberOfPoints()
+
+        for cell_id in range(vtk_dataset.GetNumberOfCells()):
+            if vtk_dataset.GetCellType(cell_id) != vtkCommonDataModel.VTK_TETRA:
+                raise CheckException(f"Cell {cell_id} is not a tetrahedron")
+
+            vtk_dataset.GetCellPoints(cell_id, point_ids)
+            if point_ids.GetNumberOfIds() != 4 or any(
+                not 0 <= point_ids.GetId(i) < point_count for i in range(4)
+            ):
+                raise CheckException(f"Tetrahedron {cell_id} has invalid connectivity")
+
+            jacobian = vtkFiltersVerdict.vtkMeshQuality.TetJacobian(
+                vtk_dataset.GetCell(cell_id)
+            )
+            if not math.isfinite(jacobian):
+                raise CheckException(f"Tetrahedron {cell_id} has a non-finite Jacobian")
+            if jacobian < 0.0:
                 evidence.append(CheckEntityVTKCell(cell_id=cell_id))
 
         status = CheckStatus.FAIL if evidence else CheckStatus.PASS
