@@ -24,6 +24,7 @@ class MeshType(StrEnum):
 class CheckStatus(StrEnum):
     PASS = "pass"
     FAIL = "fail"
+    ERROR = "error"
 
 
 @dataclass(frozen=True)
@@ -132,3 +133,39 @@ class Check[T: CheckEntityVTK](ABC):
                             raise CheckException(f"{p} is not type: {p_type}")
                 else:
                     raise CheckException(f"params cannot be None for check type {cls}")
+
+
+@dataclass(frozen=True)
+class CheckRecord[T: CheckEntityVTK]:
+    """
+    Record of a ran check, with the inputs + parameters + check_id attached to
+    the CheckResult
+
+    """
+
+    input_vtk: vtkDataSet
+    params: tuple[Any, ...] | None
+    check_id: str
+    check_result: CheckResult[T]
+
+
+@dataclass(frozen=True)
+class CheckResultError(CheckResult):
+    error_message: str
+
+
+def run_check(
+    check: Check, vtk: vtkDataSet, params: tuple[Any, ...] | None
+) -> CheckRecord:
+    """
+    Simple runner to make sure provenance is correctly attached to the Check + parameters
+
+    """
+
+    try:
+        result = check.run(vtk, params)
+    except CheckException as e:
+        result = CheckResultError(
+            CheckStatus.ERROR, evidence=(), error_message=e.message
+        )
+    return CheckRecord(vtk, params, check.definition.id, result)
