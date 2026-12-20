@@ -22,6 +22,7 @@ from importlib.metadata import version
 import hashlib
 import argparse
 import json
+from os.path import relpath
 from typing import Self
 from meshcheck.check import CheckRecord, run_check
 from meshcheck.volume_checks import (
@@ -64,7 +65,7 @@ def git(*args: str) -> str:
 @dataclass(frozen=True)
 class VTUFile:
     vtu: vtkCommonDataModel.vtkUnstructuredGrid
-    abs_filepath: Path
+    filepath: Path
     digest: str
 
     @classmethod
@@ -76,6 +77,13 @@ class VTUFile:
         with path.open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         return cls(vtu, path.resolve(), digest)
+
+    def to_report_entry(self, report_dir: Path) -> dict[str, object]:
+        return {
+            "vtu": self.vtu,
+            "path": Path(relpath(self.filepath, start=report_dir)).as_posix(),
+            "digest": self.digest,
+        }
 
 
 @dataclass(frozen=True)
@@ -93,6 +101,13 @@ class VTPFile:
         with path.open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         return cls(vtu, path.resolve(), digest)
+
+    def to_report_entry(self, report_dir: Path) -> dict[str, object]:
+        return {
+            "vtp": self.vtp,
+            "path": Path(relpath(self.filepath, start=report_dir)).as_posix(),
+            "digest": self.digest,
+        }
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -182,7 +197,12 @@ def main(argv: list[str] | None = None) -> None:
 
         raise TypeError(f"Cannot serialize {type(obj).__name__}")
 
-    report = {"provenance": provenance, "inputs": inputs, "checks": results}
+    report_dir = args.out.parent.resolve()
+    report = {
+        "provenance": provenance,
+        "inputs": [entry.to_report_entry(report_dir) for entry in inputs],
+        "checks": results,
+    }
 
     payload = json.dumps(report, default=encode_for_json, allow_nan=False, indent=2)
 
