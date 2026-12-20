@@ -133,6 +133,45 @@ def test_connectivity(
 
 
 @pytest.mark.parametrize(
+    ("third_tet", "expected_status", "expected_cell_ids"),
+    [
+        pytest.param((0, 1, 3, 5), CheckStatus.PASS, (), id="shared-face"),
+        pytest.param((0, 1, 6, 5), CheckStatus.FAIL, (2,), id="edge-only"),
+        pytest.param((0, 5, 6, 7), CheckStatus.FAIL, (2,), id="vertex-only"),
+    ],
+)
+def test_connectivity_requires_shared_faces(
+    third_tet: tuple[int, int, int, int],
+    expected_status: CheckStatus,
+    expected_cell_ids: tuple[int, ...],
+) -> None:
+    points = vtkCommonCore.vtkPoints()
+    for point in (
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, -1.0),
+        (0.0, -1.0, 0.0),
+        (0.0, -1.0, 1.0),
+        (-1.0, -1.0, 0.0),
+    ):
+        points.InsertNextPoint(*point)
+
+    mesh = vtkCommonDataModel.vtkUnstructuredGrid()
+    mesh.SetPoints(points)
+    mesh.Allocate(3)
+    # The first two tetrahedra share the face (0, 1, 2).
+    for point_ids in ((0, 1, 2, 3), (0, 2, 1, 4), third_tet):
+        mesh.InsertNextCell(vtkCommonDataModel.VTK_TETRA, 4, point_ids)
+
+    result = ConnectivityCheck.run(mesh, None)
+
+    assert result.check_status is expected_status
+    assert tuple(cell.cell_id for cell in result.evidence) == expected_cell_ids
+
+
+@pytest.mark.parametrize(
     ("duplicate", "expected_status", "expected_cell_ids"),
     [
         (None, CheckStatus.PASS, ()),

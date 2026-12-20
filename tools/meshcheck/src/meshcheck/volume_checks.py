@@ -177,6 +177,17 @@ class ConnectivityCheck(Check[CheckEntityVTKCell]):
     def run(
         cls, vtk_dataset: vtkCommonDataModel.vtkDataSet, params: tuple[Any, ...] | None
     ) -> CheckResult[CheckEntityVTKCell]:
+        """Check face connectivity using a temporary VTK grid.
+
+        vtkConnectivityFilter joins cells that share a point ID. In the
+        temporary grid, each point represents a triangular face, identified
+        by its three sorted input point IDs. Each tetrahedron becomes a
+        VTK_POLY_VERTEX referencing its four faces. The coordinates are
+        placeholders, so edge- or vertex-only contact does not join cells.
+
+        Return PASS for one region, or FAIL with the original cell IDs
+        outside the largest region by cell count.
+        """
         cls.validate_params(params)
         if not isinstance(vtk_dataset, vtkCommonDataModel.vtkUnstructuredGrid):
             raise CheckException("Connectivity check requires a vtkUnstructuredGrid")
@@ -184,9 +195,75 @@ class ConnectivityCheck(Check[CheckEntityVTKCell]):
         cell_count = vtk_dataset.GetNumberOfCells()
         if cell_count == 0:
             raise CheckException("Connectivity check requires at least one cell")
+        if (
+            not vtk_dataset.IsHomogeneous()
+            or vtk_dataset.GetCellType(0) != vtkCommonDataModel.VTK_TETRA
+        ):
+            raise CheckException("Connectivity check requires linear tetrahedra")
 
+        # 1. Build the face graph from the input tetrahedra.
+        cells = vtk_dataset.GetCells()
+        offsets = numpy_support.vtk_to_numpy(cells.GetOffsetsArray())
+        point_ids = numpy_support.vtk_to_numpy(cells.GetConnectivityArray())
+        if (
+            offsets.size != cell_count + 1
+            or offsets[0] != 0
+            or offsets[-1] != point_ids.size
+            or np.any(np.diff(offsets) != 4)
+        ):
+            raise CheckException("Connectivity check found malformed tetrahedra")
+
+        # Sort each tet once so every extracted face is already sorted.
+        _sorted_tets = np.sort(point_ids.reshape(cell_count, 4), axis=1)
+        if (
+            _sorted_tets.min() < 0
+            or _sorted_tets.max() >= vtk_dataset.GetNumberOfPoints()
+            or np.any(_sorted_tets[:, 1:] == _sorted_tets[:, :-1])
+        ):
+            raise CheckException("Connectivity check found invalid point IDs")
+
+        face_slots = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
+        _unique_faces, face_ids = np.unique(
+            _sorted_tets[:, face_slots].reshape(-1, 3),
+            axis=0,
+            return_inverse=True,
+        )
+        face_count = len(_unique_faces)
+
+        # Release the temporary NumPy arrays before allocating the VTK grid.
+        del _sorted_tets, _unique_faces
+
+        id_dtype = numpy_support.get_numpy_array_type(vtkCommonCore.VTK_ID_TYPE)
+        face_cells = vtkCommonDataModel.vtkCellArray()
+        face_cells.SetData(
+            numpy_support.numpy_to_vtkIdTypeArray(
+                4 * np.arange(cell_count + 1, dtype=id_dtype), deep=True
+            ),
+            numpy_support.numpy_to_vtkIdTypeArray(
+                face_ids.ravel().astype(id_dtype, copy=False), deep=True
+            ),
+        )
+
+        face_points = vtkCommonCore.vtkPoints()
+        face_points.SetData(
+            numpy_support.numpy_to_vtk(
+                np.zeros((face_count, 3), dtype=np.float32), deep=True
+            )
+        )
+
+        face_graph = vtkCommonDataModel.vtkUnstructuredGrid()
+        face_graph.SetPoints(face_points)
+        face_graph.SetCells(vtkCommonDataModel.VTK_POLY_VERTEX, face_cells)
+
+        original_ids = numpy_support.numpy_to_vtkIdTypeArray(
+            np.arange(cell_count, dtype=id_dtype), deep=True
+        )
+        original_ids.SetName("OriginalCellID")
+        face_graph.GetCellData().AddArray(original_ids)
+
+        # 2. Label regions in face-space.
         connectivity = vtkFiltersCore.vtkConnectivityFilter()
-        connectivity.SetInputData(vtk_dataset)
+        connectivity.SetInputData(face_graph)
         connectivity.SetExtractionModeToAllRegions()
         connectivity.SetRegionIdAssignmentMode(
             vtkFiltersCore.vtkConnectivityFilter.CELL_COUNT_DESCENDING
@@ -194,22 +271,21 @@ class ConnectivityCheck(Check[CheckEntityVTKCell]):
         connectivity.ColorRegionsOn()
         connectivity.Update()
 
-        region_count = connectivity.GetNumberOfExtractedRegions()
-        if region_count == 0:
-            raise CheckException("Connectivity filter found no regions")
-        if region_count == 1:
-            return CheckResult(CheckStatus.PASS, ())
-
         output = connectivity.GetOutput()
-        cell_data = output.GetCellData()
-        regions = cell_data.GetArray("RegionId")
+        if output.GetNumberOfCells() != cell_count:
+            raise CheckException("Connectivity filter returned incomplete results")
 
-        evidence: list[CheckEntityVTKCell] = []
-        for cell_index in range(output.GetNumberOfCells()):
-            if regions.GetTuple1(cell_index) != 0:
-                evidence.append(CheckEntityVTKCell(cell_index))
+        # 3. Remap cells outside region 0 (the largest) to their input IDs.
+        data = output.GetCellData()
+        regions = data.GetArray("RegionId")
+        cell_ids = data.GetArray("OriginalCellID")
+        if regions is None or cell_ids is None:
+            raise CheckException("Connectivity filter did not preserve cell labels")
 
-        return CheckResult(CheckStatus.FAIL, tuple(evidence))
+        outside = numpy_support.vtk_to_numpy(regions) != 0
+        outside_ids = np.sort(numpy_support.vtk_to_numpy(cell_ids)[outside])
+        evidence = tuple(CheckEntityVTKCell(cell_id=int(i)) for i in outside_ids)
+        return CheckResult(CheckStatus.FAIL if evidence else CheckStatus.PASS, evidence)
 
 
 @dataclass(frozen=True)
