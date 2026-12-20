@@ -35,7 +35,7 @@ class DuplicateNodesCheck(Check[CheckEntityVTKPoint]):
     """
 
     definition = CheckDefinition(
-        id="Duplicate Nodes Check",
+        id="volume_checks.DuplicateNodesCheck",
         mesh_type=MeshType.VOLUME,
         param_types=(float,),
     )
@@ -86,7 +86,7 @@ class UnreferencedNodeCheck(Check[CheckEntityVTKPoint]):
     """
 
     definition = CheckDefinition(
-        id="Unreferenced Nodes Check",
+        id="volume_checks.UnreferencedNodeCheck",
         mesh_type=MeshType.VOLUME,
         param_types=None,
     )
@@ -127,7 +127,7 @@ class NonFinitePointsCheck(Check[CheckEntityVTKPoint]):
     """
 
     definition = CheckDefinition(
-        id="non_finite_points",
+        id="volume_checks.NonFinitePointsCheck",
         mesh_type=MeshType.VOLUME,  # see caveat #3
         param_types=None,
     )
@@ -168,7 +168,7 @@ class ConnectivityCheck(Check[CheckEntityVTKCell]):
     """
 
     definition = CheckDefinition(
-        id="connectivity_check",
+        id="volume_checks.ConnectivityCheck",
         mesh_type=MeshType.VOLUME,  # see caveat #3
         param_types=None,
     )
@@ -299,7 +299,7 @@ class DuplicateCellCheck(Check[CheckEntityVTKCell]):
     """
 
     definition = CheckDefinition(
-        id="duplicate_cell",
+        id="volume_checks.DuplicateCellCheck",
         mesh_type=MeshType.VOLUME,  # see caveat #3
         param_types=None,
     )
@@ -353,7 +353,7 @@ class DegenerateElementCheck(Check[CheckEntityVTKCell]):
     """
 
     definition = CheckDefinition(
-        id="degenerate_element",
+        id="volume_checks.DegenerateElementCheck",
         mesh_type=MeshType.VOLUME,
         param_types=(float,),
     )
@@ -406,7 +406,7 @@ class InvertedElementCheck(Check[CheckEntityVTKCell]):
     """Report tetrahedra with negative signed Jacobian determinants."""
 
     definition = CheckDefinition(
-        id="inverted_element",
+        id="volume_checks.InvertedElementCheck",
         mesh_type=MeshType.VOLUME,
         param_types=None,
     )
@@ -491,7 +491,7 @@ class FoldedInteriorFaceCheck(Check[CheckEntityVTKFace]):
     """Report shared faces whose opposing vertices lie on the same side."""
 
     definition = CheckDefinition(
-        id="folded interior face check",
+        id="volume_checks.FoldedInteriorFaceCheck",
         mesh_type=MeshType.VOLUME,
         param_types=None,
     )
@@ -555,7 +555,7 @@ class NonManifoldFaceCheck(Check[CheckEntityVTKFace]):
     """Report every cell-face reference for faces shared by more than two tetrahedra."""
 
     definition = CheckDefinition(
-        id="non_manifold_face",
+        id="volume_checks.NonManifoldFaceCheck",
         mesh_type=MeshType.VOLUME,
         param_types=None,
     )
@@ -588,7 +588,7 @@ class InvalidConnectivityCheck(Check[CheckEntityVTKCell]):
     """Report linear tetrahedra without exactly four distinct, in-range point IDs."""
 
     definition = CheckDefinition(
-        id="invalid_connectivity",
+        id="volume_checks.InvalidConnectivityCheck",
         mesh_type=MeshType.VOLUME,
         param_types=None,
     )
@@ -635,7 +635,7 @@ class NonManifoldVertexCheck(Check[CheckEntityVTKPoint]):
     """
 
     definition = CheckDefinition(
-        id="non_manifold_vertex",
+        id="volume_checks.NonManifoldVertexCheck",
         mesh_type=MeshType.VOLUME,
         param_types=None,
     )

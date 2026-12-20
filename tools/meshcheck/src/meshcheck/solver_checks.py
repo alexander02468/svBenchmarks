@@ -30,7 +30,7 @@ class ElementTypeCheck(Check[CheckEntityVTKCell]):
     """Report cells that are not linear tetrahedra."""
 
     definition = CheckDefinition(
-        id="element_type",
+        id="solver_checks.ElementTypeCheck",
         mesh_type=MeshType.VOLUME,
         param_types=None,
     )
@@ -146,7 +146,7 @@ class BoundaryVTPCompatibilityCheck(Check[CheckEntityVTKCell]):
     """
 
     definition = CheckDefinition(
-        id="boundary_vtp_compatibility",
+        id="solver_checks.BoundaryVTPCompatibilityCheck",
         mesh_type=MeshType.SURFACE,
         param_types=(vtkCommonDataModel.vtkUnstructuredGrid,),
     )
@@ -191,7 +191,7 @@ class BoundaryCoverageCheck(Check[CheckEntityVTKFace]):
     """Report exterior VTU faces absent from all supplied patches."""
 
     definition = CheckDefinition(
-        id="boundary_coverage", mesh_type=MeshType.VOLUME, param_types=(tuple,)
+        id="solver_checks.BoundaryCoverageCheck", mesh_type=MeshType.VOLUME, param_types=(tuple,)
     )
 
     @classmethod
@@ -209,7 +209,7 @@ class BoundaryOverlapCheck(Check[CheckEntityVTKFace]):
     """Report exterior VTU faces present in more than one supplied patch."""
 
     definition = CheckDefinition(
-        id="boundary_overlap", mesh_type=MeshType.VOLUME, param_types=(tuple,)
+        id="solver_checks.BoundaryOverlapCheck", mesh_type=MeshType.VOLUME, param_types=(tuple,)
     )
 
     @classmethod
